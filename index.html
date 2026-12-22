@@ -112,9 +112,9 @@
         sound.setVolume(volume);
       });
     }
-    loadAudio(ambienceSound, './Audio/ambience.wav', true, 0.5);
-    loadAudio(heartbeatSound, './Audio/heartbeat.wav', true, 0.0);
-    loadAudio(screamSound, './Audio/scream.wav', false, 1.0);
+    loadAudio(ambienceSound, './ambience.wav', true, 0.5);
+    loadAudio(heartbeatSound, './heartbeat.wav', true, 0.0);
+    loadAudio(screamSound, './scream.wav', false, 1.0);
 
     function playScream(vol = 1.0) {
       if (!screamSound.buffer) return;
@@ -129,8 +129,8 @@
     });
 
     const loader = new GLTFLoader();
-    const mapFiles = ['./Models/Map_Graveyard.glb', './Models/Map_Forest.glb'];
-    const monsterFiles = ['./Models/Gape.glb', './Models/Rootwalker.glb'];
+    const mapFiles = ['./Map_Graveyard.glb', './Map_Forest.glb'];
+    const monsterFiles = ['./Gape.glb', './Rootwalker.glb'];
     const loadedMaps = [];
     const loadedMonsters = [];
     let survivorTemplate = null;
@@ -144,7 +144,7 @@
         const gltf = await loader.loadAsync(path);
         loadedMonsters.push(gltf.scene);
       }
-      const survGltf = await loader.loadAsync('./Models/Survivor.glb');
+      const survGltf = await loader.loadAsync('./Survivor.glb');
       survivorTemplate = survGltf.scene;
 
       document.getElementById('info').innerText = 'Assets Ready! Put on Quest and click ENTER VR';
