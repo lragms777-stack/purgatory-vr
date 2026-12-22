@@ -6,7 +6,7 @@
   <title>Purgatory VR</title>
   <style>
     body { margin: 0; overflow: hidden; background: #170301; font-family: sans-serif; }
-    #info { position: absolute; top: 16px; width: 100%; text-align: center; color: #ffcccc; pointer-events: none; z-index: 10; }
+    #info { position: absolute; top: 16px; width: 100%; text-align: center; color: #ffcccc; pointer-events: none; z-index: 10; font-size: 18px; }
   </style>
   <script type="importmap">
     {
@@ -24,15 +24,20 @@
     import { VRButton } from 'three/addons/webxr/VRButton.js';
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
+    const infoEl = document.getElementById('info');
     const scene = new THREE.Scene();
-    const fogColor = new THREE.Color(0.09, 0.012, 0.006);
+    const fogColor = new THREE.Color(0.08, 0.015, 0.015);
     scene.background = fogColor;
-    scene.fog = new THREE.FogExp2(fogColor.getHex(), 0.09);
+    scene.fog = new THREE.FogExp2(fogColor.getHex(), 0.025);
 
-    const ambientLight = new THREE.AmbientLight(new THREE.Color(0.22, 0.08, 0.07), 1.5);
+    const ambientLight = new THREE.AmbientLight(0x885555, 2.2);
     scene.add(ambientLight);
 
-    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 100);
+    const dirLight = new THREE.DirectionalLight(0xffaaaa, 1.2);
+    dirLight.position.set(10, 20, 10);
+    scene.add(dirLight);
+
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.05, 150);
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.xr.enabled = true;
@@ -40,24 +45,29 @@
     document.body.appendChild(VRButton.createButton(renderer));
 
     const playerRig = new THREE.Group();
-    playerRig.position.set(0, 0.5, 0);
+    playerRig.position.set(0, 0.2, 0);
     playerRig.add(camera);
     scene.add(playerRig);
 
-    const torch = new THREE.SpotLight(0xffffff, 45, 22, THREE.MathUtils.degToRad(30), 0.5, 1);
+    // Bright Head Flashlight + Close Lantern Glow
+    const torch = new THREE.SpotLight(0xffffff, 80, 35, THREE.MathUtils.degToRad(42), 0.4, 1);
     torch.position.set(0, 0, 0);
     torch.target.position.set(0, 0, -1);
     camera.add(torch);
     camera.add(torch.target);
 
+    const nearGlow = new THREE.PointLight(0xffdddd, 2.5, 6);
+    camera.add(nearGlow);
+
+    // Floating HUD Label attached to Camera
     const hudCanvas = document.createElement('canvas');
     hudCanvas.width = 512;
     hudCanvas.height = 128;
     const hudCtx = hudCanvas.getContext('2d');
     const hudTex = new THREE.CanvasTexture(hudCanvas);
     const hudMat = new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false });
-    const hudMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.2), hudMat);
-    hudMesh.position.set(0, -0.2, -1.5);
+    const hudMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.22), hudMat);
+    hudMesh.position.set(0, -0.15, -1.4);
     camera.add(hudMesh);
 
     let lastHudText = "";
@@ -76,10 +86,30 @@
       hudTex.needsUpdate = true;
     }
 
+    // --- VISIBLE HANDS / CONTROLLERS ---
     const ctrl0 = renderer.xr.getController(0);
     const ctrl1 = renderer.xr.getController(1);
     playerRig.add(ctrl0);
     playerRig.add(ctrl1);
+
+    function createHandMesh() {
+      const group = new THREE.Group();
+      const palm = new THREE.Mesh(
+        new THREE.SphereGeometry(0.08, 16, 16),
+        new THREE.MeshStandardMaterial({ color: 0xe0b090, roughness: 0.6 })
+      );
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.085, 0.1, 24),
+        new THREE.MeshBasicMaterial({ color: 0x00ffff, side: THREE.DoubleSide })
+      );
+      ring.rotation.x = Math.PI / 2;
+      group.add(palm);
+      group.add(ring);
+      return group;
+    }
+
+    ctrl0.add(createHandMesh());
+    ctrl1.add(createHandMesh());
 
     let leftHand = ctrl0;
     let rightHand = ctrl1;
@@ -97,6 +127,7 @@
     setupController(ctrl0);
     setupController(ctrl1);
 
+    // --- AUDIO SYSTEM ---
     const listener = new THREE.AudioListener();
     camera.add(listener);
     const audioLoader = new THREE.AudioLoader();
@@ -106,11 +137,16 @@
     const screamSound = new THREE.Audio(listener);
 
     function loadAudio(sound, url, loop, volume) {
-      audioLoader.load(url, (buffer) => {
-        sound.setBuffer(buffer);
-        sound.setLoop(loop);
-        sound.setVolume(volume);
-      });
+      audioLoader.load(
+        url,
+        (buffer) => {
+          sound.setBuffer(buffer);
+          sound.setLoop(loop);
+          sound.setVolume(volume);
+        },
+        undefined,
+        (err) => console.warn('Audio skipped:', url, err)
+      );
     }
     loadAudio(ambienceSound, './ambience.wav', true, 0.5);
     loadAudio(heartbeatSound, './heartbeat.wav', true, 0.0);
@@ -128,6 +164,15 @@
       if (heartbeatSound.buffer && !heartbeatSound.isPlaying) heartbeatSound.play();
     });
 
+    // --- FALLBACK GROUND IN CASE GLB TAKES TIME ---
+    const fallbackFloor = new THREE.Mesh(
+      new THREE.PlaneGeometry(80, 80),
+      new THREE.MeshStandardMaterial({ color: 0x221a1a, roughness: 0.9 })
+    );
+    fallbackFloor.rotation.x = -Math.PI / 2;
+    scene.add(fallbackFloor);
+
+    // --- LOAD 3D MODELS ---
     const loader = new GLTFLoader();
     const mapFiles = ['./Map_Graveyard.glb', './Map_Forest.glb'];
     const monsterFiles = ['./Gape.glb', './Rootwalker.glb'];
@@ -136,39 +181,46 @@
     let survivorTemplate = null;
 
     async function loadAssets() {
-      for (const path of mapFiles) {
-        const gltf = await loader.loadAsync(path);
-        loadedMaps.push(gltf.scene);
-      }
-      for (const path of monsterFiles) {
-        const gltf = await loader.loadAsync(path);
-        loadedMonsters.push(gltf.scene);
-      }
-      const survGltf = await loader.loadAsync('./Survivor.glb');
-      survivorTemplate = survGltf.scene;
+      try {
+        setHudText("Loading Maps...");
+        for (const path of mapFiles) {
+          const gltf = await loader.loadAsync(path);
+          loadedMaps.push(gltf.scene);
+        }
+        setHudText("Loading Monsters...");
+        for (const path of monsterFiles) {
+          const gltf = await loader.loadAsync(path);
+          loadedMonsters.push(gltf.scene);
+        }
+        const survGltf = await loader.loadAsync('./Survivor.glb');
+        survivorTemplate = survGltf.scene;
 
-      document.getElementById('info').innerText = 'Assets Ready! Put on Quest and click ENTER VR';
-      loadMap(Math.floor(Math.random() * loadedMaps.length));
-      setHudText("Press A = Normal\n(Or Trigger to Start)");
+        infoEl.innerText = 'Assets Ready! Put on Quest and click ENTER VR';
+        loadMap(Math.floor(Math.random() * loadedMaps.length));
+        setHudText("Press A or Trigger\nto Start Hunt");
+      } catch (err) {
+        infoEl.innerText = 'Load Error: ' + err.message;
+        setHudText("Error loading models\nCheck file names");
+      }
     }
 
     let currentMap = null;
-    let mapMeshes = [];
+    let mapMeshes = [fallbackFloor];
 
     function loadMap(index) {
       if (currentMap) scene.remove(currentMap);
-      mapMeshes = [];
+      mapMeshes = [fallbackFloor];
       currentMap = loadedMaps[index].clone();
       scene.add(currentMap);
       currentMap.updateMatrixWorld(true);
       currentMap.traverse((child) => {
         if (child.isMesh) {
-          child.geometry.computeBoundsTree?.();
           mapMeshes.push(child);
         }
       });
     }
 
+    // --- VRArms.cs PHYSICS & LOCOMOTION ---
     const velocity = new THREE.Vector3();
     const lastL = new THREE.Vector3();
     const lastR = new THREE.Vector3();
@@ -177,7 +229,7 @@
     const raycaster = new THREE.Raycaster();
     const downDir = new THREE.Vector3(0, -1, 0);
     const tempBox = new THREE.Box3();
-    const handSphere = new THREE.Sphere(new THREE.Vector3(), 0.15);
+    const handSphere = new THREE.Sphere(new THREE.Vector3(), 0.16);
 
     function checkHandCollision(worldPos) {
       handSphere.center.copy(worldPos);
@@ -225,8 +277,8 @@
       lastR.copy(curR);
 
       if (n > 0) {
-        velocity.copy(push).divideScalar(-n * dt).multiplyScalar(1.2);
-        if (velocity.length() > 7.0) velocity.setLength(7.0);
+        velocity.copy(push).divideScalar(-n * dt).multiplyScalar(1.35);
+        if (velocity.length() > 7.5) velocity.setLength(7.5);
       } else {
         velocity.y -= 9.81 * dt;
         velocity.x *= 0.96;
@@ -251,6 +303,7 @@
       }
     }
 
+    // --- GAME LOOP & MONSTERS ---
     let mode = 'Menu';
     let timer = 0;
     const goals = [];
@@ -260,7 +313,7 @@
 
     function randomSpot() {
       const angle = Math.random() * Math.PI * 2;
-      const dist = 10 + Math.random() * 10;
+      const dist = 8 + Math.random() * 10;
       return new THREE.Vector3(Math.cos(angle) * dist, 0, Math.sin(angle) * dist);
     }
 
@@ -268,13 +321,13 @@
       mode = 'Normal';
       timer = 0;
 
-      const orbGeo = new THREE.SphereGeometry(0.15, 16, 16);
+      const orbGeo = new THREE.SphereGeometry(0.18, 16, 16);
       const orbMat = new THREE.MeshBasicMaterial({ color: 0x00ffff });
       for (let i = 0; i < 5; i++) {
         const orb = new THREE.Mesh(orbGeo, orbMat);
         const spot = randomSpot();
         orb.position.set(spot.x, 1.0, spot.z);
-        const light = new THREE.PointLight(0x00ffff, 3, 5);
+        const light = new THREE.PointLight(0x00ffff, 4, 6);
         orb.add(light);
         scene.add(orb);
         goals.push(orb);
@@ -333,11 +386,11 @@
         scene.remove(survivorBody);
         survivorBody = null;
       }
-      playerRig.position.set(0, 0.5, 0);
+      playerRig.position.set(0, 0.2, 0);
       velocity.set(0, 0, 0);
-      loadMap(Math.floor(Math.random() * loadedMaps.length));
+      if (loadedMaps.length > 0) loadMap(Math.floor(Math.random() * loadedMaps.length));
       mode = 'Menu';
-      setHudText("Press A = Normal\n(Or Trigger to Start)");
+      setHudText("Press A or Trigger\nto Start Hunt");
     }
 
     const frustum = new THREE.Frustum();
@@ -451,7 +504,7 @@
 
         for (let i = goals.length - 1; i >= 0; i--) {
           const gPos = goals[i].position;
-          if (leftW.distanceTo(gPos) <= 0.5 || rightW.distanceTo(gPos) <= 0.5) {
+          if (leftW.distanceTo(gPos) <= 0.55 || rightW.distanceTo(gPos) <= 0.55) {
             scene.remove(goals[i]);
             goals.splice(i, 1);
             playScream(0.3);
