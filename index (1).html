@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Purgatory VR</title>
+  <style>
+    body { margin: 0; overflow: hidden; background: #170301; font-family: sans-serif; }
+    #info { position: absolute; top: 16px; width: 100%; text-align: center; color: #ffcccc; pointer-events: none; z-index: 10; }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="info">Loading Models & Audio... Put on Quest and click ENTER VR</div>
+  <script type="module">
+    import * as THREE from 'three';
+    import { VRButton } from 'three/addons/webxr/VRButton.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+    const scene = new THREE.Scene();
+    const fogColor = new THREE.Color(0.09, 0.012, 0.006);
+    scene.background = fogColor;
+    scene.fog = new THREE.FogExp2(fogColor.getHex(), 0.09);
+
+    const ambientLight = new THREE.AmbientLight(new THREE.Color(0.22, 0.08, 0.07), 1.5);
+    scene.add(ambientLight);
+
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 100);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.xr.enabled = true;
+    document.body.appendChild(renderer.domElement);
+    document.body.appendChild(VRButton.createButton(renderer));
+
+    const playerRig = new THREE.Group();
+    playerRig.position.set(0, 0.5, 0);
+    playerRig.add(camera);
+    scene.add(playerRig);
+
+    const torch = new THREE.SpotLight(0xffffff, 45, 22, THREE.MathUtils.degToRad(30), 0.5, 1);
+    torch.position.set(0, 0, 0);
+    torch.target.position.set(0, 0, -1);
+    camera.add(torch);
+    camera.add(torch.target);
+
+    const hudCanvas = document.createElement('canvas');
+    hudCanvas.width = 512;
+    hudCanvas.height = 128;
+    const hudCtx = hudCanvas.getContext('2d');
+    const hudTex = new THREE.CanvasTexture(hudCanvas);
+    const hudMat = new THREE.MeshBasicMaterial({ map: hudTex, transparent: true, depthTest: false });
+    const hudMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.2), hudMat);
+    hudMesh.position.set(0, -0.2, -1.5);
+    camera.add(hudMesh);
+
+    let lastHudText = "";
+    function setHudText(text) {
+      if (text === lastHudText) return;
+      lastHudText = text;
+      hudCtx.clearRect(0, 0, hudCanvas.width, hudCanvas.height);
+      hudCtx.fillStyle = '#ffffff';
+      hudCtx.font = 'bold 34px sans-serif';
+      hudCtx.textAlign = 'center';
+      hudCtx.textBaseline = 'middle';
+      const lines = text.split('\n');
+      lines.forEach((line, idx) => {
+        hudCtx.fillText(line, 256, 64 + (idx - (lines.length - 1) / 2) * 42);
+      });
+      hudTex.needsUpdate = true;
+    }
+
+    const ctrl0 = renderer.xr.getController(0);
+    const ctrl1 = renderer.xr.getController(1);
+    playerRig.add(ctrl0);
+    playerRig.add(ctrl1);
+
+    let leftHand = ctrl0;
+    let rightHand = ctrl1;
+    let rightGamepad = null;
+
+    function setupController(ctrl) {
+      ctrl.addEventListener('connected', (e) => {
+        if (e.data.handedness === 'left') leftHand = ctrl;
+        if (e.data.handedness === 'right') {
+          rightHand = ctrl;
+          rightGamepad = e.data.gamepad;
+        }
+      });
+    }
+    setupController(ctrl0);
+    setupController(ctrl1);
+
+    const listener = new THREE.AudioListener();
+    camera.add(listener);
+    const audioLoader = new THREE.AudioLoader();
+
+    const ambienceSound = new THREE.Audio(listener);
+    const heartbeatSound = new THREE.Audio(listener);
+    const screamSound = new THREE.Audio(listener);
+
+    function loadAudio(sound, url, loop, volume) {
+      audioLoader.load(url, (buffer) => {
+        sound.setBuffer(buffer);
+        sound.setLoop(loop);
+        sound.setVolume(volume);
+      });
+    }
+    loadAudio(ambienceSound, './Audio/ambience.wav', true, 0.5);
+    loadAudio(heartbeatSound, './Audio/heartbeat.wav', true, 0.0);
+    loadAudio(screamSound, './Audio/scream.wav', false, 1.0);
+
+    function playScream(vol = 1.0) {
+      if (!screamSound.buffer) return;
+      if (screamSound.isPlaying) screamSound.stop();
+      screamSound.setVolume(vol);
+      screamSound.play();
+    }
+
+    renderer.xr.addEventListener('sessionstart', () => {
+      if (ambienceSound.buffer && !ambienceSound.isPlaying) ambienceSound.play();
+      if (heartbeatSound.buffer && !heartbeatSound.isPlaying) heartbeatSound.play();
+    });
+
+    const loader = new GLTFLoader();
+    const mapFiles = ['./Models/Map_Graveyard.glb', './Models/Map_Forest.glb'];
+    const monsterFiles = ['./Models/Gape.glb', './Models/Rootwalker.glb'];
+    const loadedMaps = [];
+    const loadedMonsters = [];
+    let survivorTemplate = null;
+
+    async function loadAssets() {
+      for (const path of mapFiles) {
+        const gltf = await loader.loadAsync(path);
+        loadedMaps.push(gltf.scene);
+      }
+      for (const path of monsterFiles) {
+        const gltf = await loader.loadAsync(path);
+        loadedMonsters.push(gltf.scene);
+      }
+      const survGltf = await loader.loadAsync('./Models/Survivor.glb');
+      survivorTemplate = survGltf.scene;
+
+      document.getElementById('info').innerText = 'Assets Ready! Put on Quest and click ENTER VR';
+      loadMap(Math.floor(Math.random() * loadedMaps.length));
+      setHudText("Press A = Normal\n(Or Trigger to Start)");
+    }
+
+    let currentMap = null;
+    let mapMeshes = [];
+
+    function loadMap(index) {
+      if (currentMap) scene.remove(currentMap);
+      mapMeshes = [];
+      currentMap = loadedMaps[index].clone();
+      scene.add(currentMap);
+      currentMap.updateMatrixWorld(true);
+      currentMap.traverse((child) => {
+        if (child.isMesh) {
+          child.geometry.computeBoundsTree?.();
+          mapMeshes.push(child);
+        }
+      });
+    }
+
+    const velocity = new THREE.Vector3();
+    const lastL = new THREE.Vector3();
+    const lastR = new THREE.Vector3();
+    let hasLast = false;
+
+    const raycaster = new THREE.Raycaster();
+    const downDir = new THREE.Vector3(0, -1, 0);
+    const tempBox = new THREE.Box3();
+    const handSphere = new THREE.Sphere(new THREE.Vector3(), 0.15);
+
+    function checkHandCollision(worldPos) {
+      handSphere.center.copy(worldPos);
+      for (let i = 0; i < mapMeshes.length; i++) {
+        const m = mapMeshes[i];
+        tempBox.setFromObject(m);
+        if (tempBox.intersectsSphere(handSphere)) return true;
+      }
+      return false;
+    }
+
+    function updateVRArms(dt) {
+      if (dt <= 0 || dt > 0.1) return;
+
+      const curL = leftHand.position.clone();
+      const curR = rightHand.position.clone();
+
+      if (!hasLast) {
+        lastL.copy(curL);
+        lastR.copy(curR);
+        hasLast = true;
+        return;
+      }
+
+      const push = new THREE.Vector3();
+      let n = 0;
+
+      const worldL = new THREE.Vector3();
+      const worldR = new THREE.Vector3();
+      leftHand.getWorldPosition(worldL);
+      rightHand.getWorldPosition(worldR);
+
+      if (checkHandCollision(worldL)) {
+        const deltaL = curL.clone().sub(lastL).applyQuaternion(playerRig.quaternion);
+        push.add(deltaL);
+        n++;
+      }
+      if (checkHandCollision(worldR)) {
+        const deltaR = curR.clone().sub(lastR).applyQuaternion(playerRig.quaternion);
+        push.add(deltaR);
+        n++;
+      }
+
+      lastL.copy(curL);
+      lastR.copy(curR);
+
+      if (n > 0) {
+        velocity.copy(push).divideScalar(-n * dt).multiplyScalar(1.2);
+        if (velocity.length() > 7.0) velocity.setLength(7.0);
+      } else {
+        velocity.y -= 9.81 * dt;
+        velocity.x *= 0.96;
+        velocity.z *= 0.96;
+      }
+
+      playerRig.position.addScaledVector(velocity, dt);
+
+      const headWorld = new THREE.Vector3();
+      camera.getWorldPosition(headWorld);
+      raycaster.set(headWorld, downDir);
+      const hits = raycaster.intersectObjects(mapMeshes, false);
+      if (hits.length > 0) {
+        const floorY = hits[0].point.y;
+        if (playerRig.position.y < floorY) {
+          playerRig.position.y = floorY;
+          if (velocity.y < 0) velocity.y = 0;
+        }
+      } else if (playerRig.position.y < 0) {
+        playerRig.position.y = 0;
+        velocity.y = 0;
+      }
+    }
+
+    let mode = 'Menu';
+    let timer = 0;
+    const goals = [];
+    const hunters = [];
+    let survivorBody = null;
+    const eyeHeight = 1.35;
+
+    function randomSpot() {
+      const angle = Math.random() * Math.PI * 2;
+      const dist = 10 + Math.random() * 10;
+      return new THREE.Vector3(Math.cos(angle) * dist, 0, Math.sin(angle) * dist);
+    }
+
+    function startNormalMode() {
+      mode = 'Normal';
+      timer = 0;
+
+      const orbGeo = new THREE.SphereGeometry(0.15, 16, 16);
+      const orbMat = new THREE.MeshBasicMaterial({ color: 0x00ffff });
+      for (let i = 0; i < 5; i++) {
+        const orb = new THREE.Mesh(orbGeo, orbMat);
+        const spot = randomSpot();
+        orb.position.set(spot.x, 1.0, spot.z);
+        const light = new THREE.PointLight(0x00ffff, 3, 5);
+        orb.add(light);
+        scene.add(orb);
+        goals.push(orb);
+      }
+
+      loadedMonsters.forEach((template, i) => {
+        const mObj = template.clone();
+        const spot = randomSpot();
+        mObj.position.copy(spot);
+        scene.add(mObj);
+
+        const bones = {};
+        const rest = {};
+        mObj.traverse((b) => {
+          if (b.name) {
+            bones[b.name] = b;
+            rest[b.name] = b.quaternion.clone();
+          }
+        });
+
+        hunters.push({
+          obj: mObj,
+          speed: i === 0 ? 2.5 : 0.8,
+          freezeWhenSeen: i === 0,
+          step: 0,
+          bones,
+          rest
+        });
+      });
+
+      if (survivorTemplate) {
+        survivorBody = survivorTemplate.clone();
+        survivorBody.traverse((b) => {
+          if (b.name === 'Head') b.scale.set(0.01, 0.01, 0.01);
+        });
+        scene.add(survivorBody);
+      }
+
+      playScream(1.0);
+    }
+
+    function endGame(text) {
+      mode = 'Over';
+      timer = 0;
+      setHudText(text);
+      heartbeatSound.setVolume(0);
+      playScream(1.0);
+    }
+
+    function resetGame() {
+      goals.forEach((g) => scene.remove(g));
+      goals.length = 0;
+      hunters.forEach((h) => scene.remove(h.obj));
+      hunters.length = 0;
+      if (survivorBody) {
+        scene.remove(survivorBody);
+        survivorBody = null;
+      }
+      playerRig.position.set(0, 0.5, 0);
+      velocity.set(0, 0, 0);
+      loadMap(Math.floor(Math.random() * loadedMaps.length));
+      mode = 'Menu';
+      setHudText("Press A = Normal\n(Or Trigger to Start)");
+    }
+
+    const frustum = new THREE.Frustum();
+    const projScreenMatrix = new THREE.Matrix4();
+    const losRay = new THREE.Raycaster();
+
+    function isMonsterSeen(monsterObj) {
+      const chest = monsterObj.position.clone().add(new THREE.Vector3(0, 1.8, 0));
+      camera.updateMatrixWorld();
+      projScreenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      frustum.setFromProjectionMatrix(projScreenMatrix);
+      if (!frustum.containsPoint(chest)) return false;
+
+      const camPos = new THREE.Vector3();
+      camera.getWorldPosition(camPos);
+      const dir = chest.clone().sub(camPos);
+      const dist = dir.length();
+      losRay.set(camPos, dir.normalize());
+      losRay.far = dist;
+      const hits = losRay.intersectObjects(mapMeshes, false);
+      return hits.length === 0;
+    }
+
+    function swingBone(h, name, angleDeg) {
+      const b = h.bones[name];
+      if (!b) return;
+      const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), THREE.MathUtils.degToRad(angleDeg));
+      b.quaternion.copy(q).multiply(h.rest[name]);
+    }
+
+    function updateMonsters(dt) {
+      const camPos = new THREE.Vector3();
+      camera.getWorldPosition(camPos);
+
+      let nearest = 99;
+      for (const h of hunters) {
+        const to = camPos.clone().sub(h.obj.position);
+        to.y = 0;
+        const dist = to.length();
+        nearest = Math.min(nearest, dist);
+
+        if (h.freezeWhenSeen && isMonsterSeen(h.obj)) continue;
+
+        if (dist > 0.1) {
+          const dir = to.normalize();
+          const lookTarget = h.obj.position.clone().add(dir);
+          h.obj.lookAt(lookTarget);
+
+          losRay.set(h.obj.position.clone().add(new THREE.Vector3(0, 1, 0)), dir);
+          losRay.far = 0.8;
+          const wallHits = losRay.intersectObjects(mapMeshes, false);
+          if (wallHits.length > 0 && wallHits[0].face) {
+            const normal = wallHits[0].face.normal.clone().transformDirection(wallHits[0].object.matrixWorld);
+            normal.y = 0;
+            dir.projectOnPlane(normal).normalize();
+          }
+
+          h.obj.position.addScaledVector(dir, h.speed * dt);
+        }
+
+        h.step += dt * h.speed * 2.5;
+        const s = Math.sin(h.step);
+        swingBone(h, 'UpperLeg_L', s * 30);
+        swingBone(h, 'UpperLeg_R', -s * 30);
+        swingBone(h, 'LowerLeg_L', Math.max(0, -s) * 40);
+        swingBone(h, 'LowerLeg_R', Math.max(0, s) * 40);
+        swingBone(h, 'UpperArm_L', -s * 15);
+        swingBone(h, 'UpperArm_R', s * 15);
+        swingBone(h, 'Head', Math.sin(h.step * 3.7) * 4);
+      }
+
+      const heartVol = THREE.MathUtils.clamp((12 - nearest) / (12 - 2), 0, 1);
+      heartbeatSound.setVolume(heartVol);
+
+      if (nearest < 0.9) endGame("CAUGHT");
+    }
+
+    function updateSurvivorBody() {
+      if (!survivorBody) return;
+      const camPos = new THREE.Vector3();
+      const camDir = new THREE.Vector3();
+      camera.getWorldPosition(camPos);
+      camera.getWorldDirection(camDir);
+      camDir.y = 0;
+      if (camDir.lengthSq() > 0.01) {
+        camDir.normalize();
+        survivorBody.lookAt(survivorBody.position.clone().add(camDir));
+      }
+      survivorBody.position.copy(camPos).sub(new THREE.Vector3(0, eyeHeight, 0)).sub(camDir.multiplyScalar(0.25));
+    }
+
+    const clock = new THREE.Clock();
+
+    renderer.setAnimationLoop(() => {
+      const dt = clock.getDelta();
+      updateVRArms(dt);
+
+      if (mode === 'Menu') {
+        if (rightGamepad && rightGamepad.buttons) {
+          const btnA = rightGamepad.buttons.at(4);
+          const btnTrig = rightGamepad.buttons.at(0);
+          if ((btnA?.pressed || btnTrig?.pressed) && loadedMaps.length > 0) {
+            startNormalMode();
+          }
+        }
+      } else if (mode === 'Normal') {
+        const leftW = new THREE.Vector3();
+        const rightW = new THREE.Vector3();
+        leftHand.getWorldPosition(leftW);
+        rightHand.getWorldPosition(rightW);
+
+        for (let i = goals.length - 1; i >= 0; i--) {
+          const gPos = goals[i].position;
+          if (leftW.distanceTo(gPos) <= 0.5 || rightW.distanceTo(gPos) <= 0.5) {
+            scene.remove(goals[i]);
+            goals.splice(i, 1);
+            playScream(0.3);
+            hunters.forEach((h) => (h.speed += 0.2));
+          }
+        }
+
+        setHudText("Orbs left: " + goals.length);
+        if (goals.length === 0) {
+          endGame("YOU WIN");
+        } else {
+          updateMonsters(dt);
+          updateSurvivorBody();
+        }
+      } else if (mode === 'Over') {
+        timer += dt;
+        if (timer > 5) resetGame();
+      }
+
+      renderer.render(scene, camera);
+    });
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    loadAssets();
+  </script>
+</body>
+</html>
